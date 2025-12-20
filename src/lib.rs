@@ -1,3 +1,5 @@
+use std::{cell::RefCell, rc::Rc};
+
 use godot::{
     classes::{ILabel, InputEvent, InputEventMouseButton, Label},
     global::MouseButton,
@@ -9,21 +11,79 @@ struct GdView;
 #[gdextension]
 unsafe impl ExtensionLibrary for GdView {}
 
+pub struct ClickEvent {}
+
+struct PendingEvent<T> {
+    pub event: T,
+    pub handler: Rc<RefCell<dyn FnMut(&T)>>,
+}
+
+impl<T> PendingEvent<T> {
+    pub fn new(event: T, handler: Rc<RefCell<dyn FnMut(&T)>>) -> Self {
+        Self { event, handler }
+    }
+}
+
+trait ResolveableEvent {
+    fn resolve(&self);
+}
+
+impl<T> ResolveableEvent for PendingEvent<T> {
+    fn resolve(&self) {
+        self.handler.borrow_mut()(&self.event)
+    }
+}
+
+thread_local! {
+    static PENDING_EVENTS: RefCell<Vec<Box<dyn ResolveableEvent>>> = RefCell::new(Vec::new());
+}
+
+fn queue_event<T: 'static>(event: T, handler: Rc<RefCell<dyn FnMut(&T)>>) {
+    PENDING_EVENTS.with(|events| {
+        events
+            .borrow_mut()
+            .push(Box::new(PendingEvent::new(event, handler)))
+    });
+}
+
 #[derive(GodotClass)]
 #[class(base=Node2D)]
-struct ViewRoot {
+pub struct ViewRoot {
     base: Base<Node2D>,
-    invalidated: bool,
-    count: u32,
-    label: Option<Gd<LabelComponent>>,
 }
 
 #[godot_api]
 impl INode2D for ViewRoot {
     fn init(base: Base<Node2D>) -> Self {
+        Self { base }
+    }
+
+    fn ready(&mut self) {
+        self.base_mut().add_child(&MyComponent::new_alloc());
+    }
+
+    fn process(&mut self, _delta: f32) {
+        PENDING_EVENTS.with(|events| {
+            for event in events.take() {
+                event.resolve();
+            }
+        })
+    }
+}
+
+#[derive(GodotClass)]
+#[class(base=Node2D)]
+struct MyComponent {
+    base: Base<Node2D>,
+    count: u32,
+    label: Option<Gd<LabelComponent>>,
+}
+
+#[godot_api]
+impl INode2D for MyComponent {
+    fn init(base: Base<Node2D>) -> Self {
         Self {
             base,
-            invalidated: false,
             count: 0,
             label: None,
         }
@@ -35,25 +95,18 @@ impl INode2D for ViewRoot {
         let mut label = LabelComponent::new_alloc();
         label
             .bind_mut()
-            .on_mouse_down(Box::new(move || gd.bind_mut().increment()));
+            .on_mouse_down(Box::new(move |_| gd.bind_mut().increment()));
 
         self.base_mut().add_child(&label);
         self.label = Some(label);
         self.update()
     }
-
-    fn process(&mut self, _: f64) {
-        if self.invalidated {
-            self.update();
-            self.invalidated = false;
-        }
-    }
 }
 
-impl ViewRoot {
+impl MyComponent {
     fn increment(&mut self) {
         self.count += 1;
-        self.invalidated = true;
+        self.update();
     }
 
     fn update(&mut self) {
@@ -70,7 +123,7 @@ impl ViewRoot {
 #[class(base=Label)]
 pub struct LabelComponent {
     base: Base<Label>,
-    mouse_down_handler: Option<Box<dyn FnMut()>>,
+    mouse_down_handler: Option<Rc<RefCell<dyn FnMut(&ClickEvent)>>>,
 }
 
 impl LabelComponent {
@@ -78,8 +131,8 @@ impl LabelComponent {
         self.base_mut().set_text(string);
     }
 
-    pub fn on_mouse_down(&mut self, handler: Box<dyn FnMut()>) -> &mut Self {
-        self.mouse_down_handler = Some(handler);
+    pub fn on_mouse_down(&mut self, handler: Box<dyn FnMut(&ClickEvent)>) -> &mut Self {
+        self.mouse_down_handler = Some(Rc::new(RefCell::new(handler)));
         self
     }
 }
@@ -95,13 +148,13 @@ impl ILabel for LabelComponent {
 
     fn ready(&mut self) {}
 
-    fn input(&mut self, event: Gd<InputEvent>) {
+    fn gui_input(&mut self, event: Gd<InputEvent>) {
         if let Ok(mouse_button_event) = event.try_cast::<InputEventMouseButton>() {
             if mouse_button_event.get_button_index() == MouseButton::LEFT
                 && mouse_button_event.is_pressed()
             {
-                if let Some(handler) = self.mouse_down_handler.as_deref_mut() {
-                    handler();
+                if let Some(handler) = self.mouse_down_handler.clone() {
+                    queue_event(ClickEvent {}, handler);
                 }
             }
         }
