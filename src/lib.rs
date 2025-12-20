@@ -1,3 +1,5 @@
+use std::ops::{Deref, DerefMut};
+
 use godot::{
     classes::{ILabel, InputEvent, InputEventMouseButton, Label},
     global::MouseButton,
@@ -13,8 +15,36 @@ unsafe impl ExtensionLibrary for GdView {}
 #[class(base=Node2D)]
 struct ViewRoot {
     base: Base<Node2D>,
-    count: u32,
+    state: ViewRootState,
     label: Option<Gd<LabelComponent>>,
+}
+
+struct ViewRootState {
+    count: u32,
+}
+
+struct StateRef<'a> {
+    component: &'a mut ViewRoot,
+}
+
+impl<'a> Deref for StateRef<'a> {
+    type Target = ViewRootState;
+
+    fn deref(&self) -> &Self::Target {
+        &self.component.state
+    }
+}
+
+impl<'a> DerefMut for StateRef<'a> {
+    fn deref_mut(&mut self) -> &mut Self::Target {
+        &mut self.component.state
+    }
+}
+
+impl<'a> Drop for StateRef<'a> {
+    fn drop(&mut self) {
+        self.component.update();
+    }
 }
 
 #[godot_api]
@@ -22,7 +52,7 @@ impl INode2D for ViewRoot {
     fn init(base: Base<Node2D>) -> Self {
         Self {
             base,
-            count: 0,
+            state: ViewRootState { count: 0 },
             label: None,
         }
     }
@@ -42,9 +72,16 @@ impl INode2D for ViewRoot {
 }
 
 impl ViewRoot {
+    fn state(&self) -> &ViewRootState {
+        &self.state
+    }
+
+    fn state_mut(&mut self) -> StateRef<'_> {
+        StateRef { component: self }
+    }
+
     fn increment(&mut self) {
-        self.count += 1;
-        self.update();
+        self.state_mut().count += 1;
     }
 
     fn update(&mut self) {
@@ -53,7 +90,7 @@ impl ViewRoot {
     }
 
     fn get_message(&self) -> String {
-        self.count.to_string()
+        self.state().count.to_string()
     }
 }
 
