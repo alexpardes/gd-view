@@ -1,7 +1,7 @@
 use godot::prelude::*;
 
-mod component_state;
-mod components;
+pub mod component_state;
+pub mod components;
 
 struct GdView;
 
